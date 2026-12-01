@@ -8,13 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Scene tab, "Page change message": the E16 sends the page number every time the page changes, as a CC (value = page 1–12, on a channel of your choice) and/or as SysEx `F0 7D <id> <page> F7`, optionally also when the scene loads. knobOx writes a short Lua block (`page.onPageChange`, `midi.sendCC` / `midi.sendSysex`) to the end of the scene script; an existing script stays and its own `onPageChange` / `onInit` still run. Warns when the channel is a Page channel or the CC is already used there.
+- Bulk edit, Color, "Auto palette": colors that work together, from established sources. Distinct (Glasbey et al. 2007, farthest-point choice in OKLab), Itten's harmonies on the red-yellow-blue wheel (analogous, complementary, split complementary, triadic, tetradic, from a base color) and colorblind-safe (Okabe & Ito 2008), each matched to real E16 colors and kept apart from each other. "Color by" gives one color per encoder position, row, column or Page. White-ish colors are left out; a preview shows the result.
+- Color picker: "Distinct" view with the 53 colors that look different, sorted by hue (the palette has e.g. seven identical reds, 57–63), and "All 100" in the OXI App's order. The choice is remembered.
 - Scene tab, icon "Import…": paste the 32 numbers of an `icon` field, 64 hex digits or 16 rows of pixels (`#` / `.`), or choose an image (scaled to 16×16; transparency or brightness decides which pixels light up). Shows a preview before importing.
 
 ### Changed
 
 - Clicking into a text or number field selects its whole value, so typing replaces it. A second click places the cursor as before.
 - CC14 and NRPN: the MSB field is listed above the LSB field, as on the E16.
-- Scene names can be up to 16 characters (the size of the field in the scene header), as in the OXI App; before, knobOx cut them at 7. The E16 shows the first 8, the Scene tab says which.
+- Scene names can be up to 15 characters, as in the OXI App (the field in the scene header has 16 bytes); before, knobOx cut them at 7. The E16 shows the first 8, the Scene tab says which.
+- Encoder names can be up to 8 characters, as in the OXI App (the size of the field); before, knobOx cut them at 4. The Abbr stays at 4. "Assign names" fills the Name with up to 8 and the Abbr with up to 4 characters of the pattern.
 - Distribute CCs gives CC14 targets standard pairs: MSB from the start CC up to 31, LSB = MSB + 32. Pairs are numbered first and both CCs must be free; the other targets skip them. The preview lists the LSBs per Page and warns when CC14 targets get no pair. Before, the LSB was not checked, so with more than 32 targets an MSB could land on an earlier LSB.
 - Encoder editor: changing a CC14 MSB moves the LSB along (MSB + 32) while the two are paired or the LSB is 0. Switching between CC types (also with Set field) keeps the CC number.
 

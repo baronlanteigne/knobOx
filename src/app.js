@@ -35,15 +35,20 @@
     nameSame: (() => { try { return localStorage.getItem('e16ed.nameSame') !== '0'; } catch (e) { return true; } })(),  // Name follows Abbr
   };
   const UNDO_MAX = 200;
-  // Scene name: 16 bytes in the scene header (docs/PROTOCOL.md); the E16 display shows the first 8 (seen on the device).
-  const SCENE_TITLE_MAX = 16;
+  // Scene name: 16 bytes in the scene header (docs/PROTOCOL.md), the OXI App allows 15 characters;
+  // the E16 display shows the first 8 (seen on the device).
+  const SCENE_TITLE_MAX = 15;
   const SCENE_TITLE_SHOWN = 8;
+  // Encoder: Abbr 4 bytes, Name 8 bytes (both filled completely by the OXI App).
+  const ABBR_MAX = 4;
+  const NAME_MAX = 8;
   const LS_SESSION = 'e16ed.session';
   const LS_OPEN = 'e16ed.openSection';
   const LS_SETTINGS = 'e16ed.settings';
   const LS_THEME = 'e16ed.theme';
   const LS_NAV = 'e16ed.navTemplates';
   const LS_PAGES = 'e16ed.pageLibrary';
+  const LS_PALETTE = 'e16ed.paletteView';
   // knobOx's own files in the scene folder: knobOx/<device>/..., no spaces in folder or file names.
   const E16_DIR = ['knobOx', 'E16'];
   const NAV_FILE = 'navigation.json';
@@ -139,19 +144,44 @@
     return el('input', Object.assign({ type: 'text', value: value, onchange: e => onchange(e.target.value) }, attrs || {}));
   }
   /* Color index 0..99: number input plus a swatch button that opens the 10x10 palette. */
+  /*
+   * Palette popup. "Distinct" merges colors that look the same (OKLab, see paletteGroups) and sorts them by hue;
+   * "All 100" is the 10x10 grid in the order of the OXI App. The choice is remembered.
+   */
+  const PALETTE_GROUPS = M.paletteGroups();
+  let paletteView = (() => { try { return localStorage.getItem(LS_PALETTE) || 'distinct'; } catch (e) { return 'distinct'; } })();
   function colorEl(value, onchange) {
     const max = M.PALETTE.length - 1;
     const sw = el('button', { type: 'button', class: 'swatch btnswatch', title: 'Choose from palette', style: { background: M.colorCss(value) } });
     const num = el('input', { type: 'number', min: 0, max, value, class: 'w-num',
       oninput: e => { sw.style.background = M.colorCss(parseInt(e.target.value, 10)); },
       onchange: e => { const v = parseInt(e.target.value, 10); if (!Number.isNaN(v)) onchange(Math.max(0, Math.min(max, v))); } });
-    const pop = el('div', { class: 'cpop', hidden: true },
-      M.PALETTE.map((c, i) => el('button', { type: 'button', class: 'cpcell' + (i === value ? ' cur' : ''), title: String(i), style: { background: c },
-        onclick: e => { e.preventDefault(); pop.hidden = true; onchange(i); } })));
+    const pop = el('div', { class: 'cpop', hidden: true });
+    const cell = (i, title, cur) => el('button', { type: 'button', class: 'cpcell' + (cur ? ' cur' : ''), title, style: { background: M.PALETTE[i] },
+      onclick: e => { e.preventDefault(); pop.hidden = true; onchange(i); } });
+    const fill = () => {
+      const tab = (v, label, hint) => el('button', { type: 'button', class: 'btn small' + (paletteView === v ? ' on' : ''), title: hint,
+        onclick: e => {
+          e.preventDefault();
+          paletteView = v;
+          try { localStorage.setItem(LS_PALETTE, v); } catch (err) { /* storage unavailable */ }
+          fill();
+        } }, label);
+      const cells = paletteView === 'all'
+        ? M.PALETTE.map((c, i) => cell(i, String(i), i === value))
+        : PALETTE_GROUPS.map(g => cell(g.rep, g.rep + (g.members.length > 1 ? ', looks the same as ' + M.rangesText(g.members.filter(i => i !== g.rep)) : ''),
+          g.members.includes(value)));
+      pop.replaceChildren(
+        el('div', { class: 'cptabs' },
+          tab('distinct', 'Distinct (' + PALETTE_GROUPS.length + ')', 'Colors that look the same are shown once, sorted by hue'),
+          tab('all', 'All ' + M.PALETTE.length, 'Every palette entry, in the order of the OXI App')),
+        el('div', { class: 'cpgrid' + (paletteView === 'all' ? ' all' : '') }, cells));
+    };
     sw.addEventListener('click', e => {
       e.preventDefault();
       const open = pop.hidden;
       document.querySelectorAll('.cpop').forEach(x => { x.hidden = true; });
+      if (open) fill();
       pop.hidden = !open;
     });
     return el('span', { class: 'colorpick' }, num, sw, pop);
@@ -1275,12 +1305,12 @@
 
     const general = el('fieldset', null, el('legend', null, 'General'),
       row('Abbr', textEl(enc.abbr, v => commit(() => {
-        enc.abbr = v.slice(0, 4);
+        enc.abbr = v.slice(0, ABBR_MAX);
         if (S.nameSame) enc.name = enc.abbr;
-      }), { maxlength: 4, class: 'w-num', title: 'Label shown on the E16' })),
+      }), { maxlength: ABBR_MAX, class: 'w-num', title: 'Label shown on the E16' })),
       rowFit('Name', [
-        textEl(enc.name, v => commit(() => { enc.name = v.slice(0, 4); }),
-          { maxlength: 4, class: 'w-num', disabled: S.nameSame, title: S.nameSame ? 'Follows Abbr. Untick "Same as Abbr" to edit it.' : 'Parameter name' }),
+        textEl(enc.name, v => commit(() => { enc.name = v.slice(0, NAME_MAX); }),
+          { maxlength: NAME_MAX, class: 'w-name', disabled: S.nameSame, title: S.nameSame ? 'Follows Abbr. Untick "Same as Abbr" to edit it.' : 'Parameter name, up to ' + NAME_MAX + ' characters' }),
         checkEl('Same as Abbr', S.nameSame, v => {
           S.nameSame = v;
           try { localStorage.setItem('e16ed.nameSame', v ? '1' : '0'); } catch (e) { /* storage unavailable */ }
@@ -1350,7 +1380,8 @@
     push: { source: 'seq', offset: 16, start: 1, startAuto: true, skipUsed: true, mode: 0, pval: 127, rval: 0, copyChannel: true, setTypeIfOff: false, keepOther: true },
     field: { role: 'd1', key: 'type', value: 3 },
     name: { pattern: 'CC{cc}', start: 1, target: 'both', perPage: false },
-    color: { mode: 'fixed', a: 0, b: 90, perPage: true },
+    // auto: scheme from M.AUTO_SCHEMES, base color, by = 'enc' | 'row' | 'col' | 'page' (targets of one group share a color)
+    color: { mode: 'fixed', a: 0, b: 90, perPage: true, scheme: 'distinct', base: 57, by: 'enc' },
     page: { target: 1, withSettings: true },
   };
 
@@ -1683,8 +1714,8 @@
   function bulkName() {
     const o = bulkState.name;
     return el('fieldset', null, el('legend', null, 'Assign names'),
-      row('Pattern', textEl(o.pattern, v => { o.pattern = v; }), 'Placeholders: {n} running number, {cc} CC of Dest 1, {e} encoder number, {p} page number. Max. 4 characters.'),
-      fieldHint('Placeholders: {n} running number, {cc} CC of Dest 1, {e} encoder, {p} Page. Max. 4 characters.'),
+      row('Pattern', textEl(o.pattern, v => { o.pattern = v; }), 'Placeholders: {n} running number, {cc} CC of Dest 1, {e} encoder number, {p} page number. Abbr takes up to ' + ABBR_MAX + ' characters, Name up to ' + NAME_MAX + '.'),
+      fieldHint('Placeholders: {n} running number, {cc} CC of Dest 1, {e} encoder, {p} Page. Abbr max. ' + ABBR_MAX + ', Name max. ' + NAME_MAX + ' characters.'),
       rowFit('Start {n}', [numEl(o.start, v => { o.start = v; }, { class: 'w-num' }),
         S.bulk.scope === 'pages' ? checkEl('Restart on every Page', o.perPage, v => { o.perPage = v; }, 'Restart {n} at the start value on every Page') : null]),
       row('Target', selectEl({ 0: { label: 'Name + Abbr', sure: true }, 1: { label: 'Name only', sure: true }, 2: { label: 'Abbr only', sure: true } },
@@ -1700,28 +1731,68 @@
         if (o.perPage && S.bulk.scope === 'pages' && t.p !== page) n = o.start;
         page = t.p;
         const enc = S.scene.pages[t.p].encoders[t.e];
-        let s = o.pattern.replace(/\{n\}/g, n).replace(/\{cc\}/g, M.ccNumber('d1', enc.turn_actions[0]))
+        const s = o.pattern.replace(/\{n\}/g, n).replace(/\{cc\}/g, M.ccNumber('d1', enc.turn_actions[0]))
           .replace(/\{e\}/g, t.e + 1).replace(/\{p\}/g, t.p + 1);
-        if (s.length > 4) { cut++; s = s.slice(0, 4); }
-        if (o.target !== 'abbr') enc.name = s;
-        if (o.target !== 'name') enc.abbr = s;
+        if ((o.target !== 'abbr' && s.length > NAME_MAX) || (o.target !== 'name' && s.length > ABBR_MAX)) cut++;
+        if (o.target !== 'abbr') enc.name = s.slice(0, NAME_MAX);
+        if (o.target !== 'name') enc.abbr = s.slice(0, ABBR_MAX);
         n++;
       }
     });
-    toast('Names assigned' + (cut ? ', ' + cut + ' truncated to 4 characters' : ''), cut > 0);
+    toast('Names assigned' + (cut ? ', ' + cut + ' shortened (Abbr ' + ABBR_MAX + ', Name ' + NAME_MAX + ' characters)' : ''), cut > 0);
   }
 
+  const COLOR_MODES = ['fixed', 'grad', 'auto'];
+  const COLOR_BY = { enc: 'Encoder position', row: 'Row', col: 'Column', page: 'Page' };
+  const SCHEME_NOTES = {
+    distinct: 'Glasbey et al. (2007): every next color is the one farthest from all colors chosen so far, measured in OKLab.',
+    harmony: 'Itten\'s color harmony: hues at fixed angles from the base color on the red-yellow-blue wheel, matched to the nearest E16 color.',
+    okabeito: 'Okabe & Ito (2008), Color Universal Design: colors that stay apart with color-vision deficiency. The E16 palette has no orange, so the match is approximate.',
+  };
   function bulkColor() {
     const o = bulkState.color;
+    const auto = o.mode === 'auto';
+    const schemes = {}, schemeKeys = Object.keys(M.AUTO_SCHEMES);
+    schemeKeys.forEach((k, i) => { schemes[i] = { label: M.AUTO_SCHEMES[k], sure: true }; });
+    const byKeys = Object.keys(COLOR_BY), byOpts = {};
+    byKeys.forEach((k, i) => { byOpts[i] = { label: COLOR_BY[k], sure: true }; });
     return el('fieldset', null, el('legend', null, 'Color'),
-      row('Mode', selectEl({ 0: { label: 'Fixed', sure: true }, 1: { label: 'Gradient', sure: true } }, o.mode === 'fixed' ? 0 : 1,
-        v => { o.mode = v ? 'grad' : 'fixed'; render(); })),
-      row(o.mode === 'fixed' ? 'Color' : 'From', colorEl(o.a, v => { o.a = v; render(); })),
+      row('Mode', selectEl({ 0: { label: 'Fixed', sure: true }, 1: { label: 'Gradient', sure: true }, 2: { label: 'Auto palette', sure: true } },
+        COLOR_MODES.indexOf(o.mode), v => { o.mode = COLOR_MODES[v]; render(); })),
+      !auto ? row(o.mode === 'fixed' ? 'Color' : 'From', colorEl(o.a, v => { o.a = v; render(); })) : null,
       o.mode === 'grad' ? row('To', colorEl(o.b, v => { o.b = v; render(); })) : null,
       o.mode === 'grad' && S.bulk.scope === 'pages' ? rowChecks('', [checkEl('Gradient per Page', o.perPage, v => { o.perPage = v; },
         'On: the gradient runs on every Page from start to end. Off: one gradient across all Pages of the range.')]) : null,
-      btnRow(actBtn('Apply color', runColor, { class: 'btn primary' }),
+      auto ? row('Scheme', selectEl(schemes, schemeKeys.indexOf(o.scheme), v => { o.scheme = schemeKeys[v]; render(); })) : null,
+      auto && o.scheme !== 'okabeito' ? row(o.scheme === 'distinct' ? 'Start color' : 'Base color', colorEl(o.base, v => { o.base = v; render(); })) : null,
+      auto ? row('Color by', selectEl(byOpts, byKeys.indexOf(o.by), v => { o.by = byKeys[v]; render(); }),
+        'Encoders of one group get the same color: each encoder position, each row of 4, each column, or each Page') : null,
+      auto ? fieldHint(SCHEME_NOTES[o.scheme === 'distinct' || o.scheme === 'okabeito' ? o.scheme : 'harmony']) : null,
+      auto ? autoColorPreview() : null,
+      btnRow(actBtn(auto ? 'Apply palette' : 'Apply color', auto ? runAutoColor : runColor, { class: 'btn primary' }),
         actBtn('All white', () => setWhite(targets()), { title: 'Set the encoders in scope to white (color ' + M.WHITE + ')' })));
+  }
+  /* Targets grouped by "Color by" (in scope order) and one palette color per group. */
+  function autoColorPlan() {
+    const o = bulkState.color;
+    const keyOf = { enc: x => 'E' + (x.e + 1), row: x => 'Row ' + (Math.floor(x.e / 4) + 1), col: x => 'Col ' + (x.e % 4 + 1), page: x => 'P' + (x.p + 1) }[o.by]
+      || (x => 'E' + (x.e + 1));
+    const t = targets();
+    const keys = [...new Set(t.map(keyOf))];
+    const colors = M.autoPalette(o.scheme, keys.length, o.base);
+    return { t, keyOf, keys, colors };
+  }
+  function autoColorPreview() {
+    const { keys, colors } = autoColorPlan();
+    if (!keys.length) return el('p', { class: 'muted' }, 'No encoders in scope.');
+    return el('div', { class: 'autoprev' }, keys.map((k, i) =>
+      el('span', { class: 'apcell', title: k + ': color ' + colors[i] }, el('i', { class: 'swatch', style: { background: M.colorCss(colors[i]) } }), k)));
+  }
+  function runAutoColor() {
+    const o = bulkState.color;
+    const { t, keyOf, keys, colors } = autoColorPlan();
+    commit(() => t.forEach(x => { S.scene.pages[x.p].encoders[x.e].color = colors[keys.indexOf(keyOf(x))]; }),
+      M.AUTO_SCHEMES[o.scheme] + ': ' + keys.length + (keys.length === 1 ? ' color' : ' colors') + ' on ' + t.length + ' encoders');
   }
   function runColor() {
     const o = bulkState.color;

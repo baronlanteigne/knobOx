@@ -301,9 +301,15 @@ fieldset .chk { font-size: 13px; }
 .colorpick { position: relative; display: inline-flex; gap: 8px; align-items: center; }
 .btnswatch { width: var(--ctl-h); height: var(--ctl-h); padding: 0; cursor: pointer; border-radius: 6px; }
 .cpop {
-  position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; display: grid; grid-template-columns: repeat(10, 18px); gap: 3px;
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 20;
   padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow);
 }
+.cptabs { display: flex; gap: 4px; margin-bottom: 6px; }
+.cptabs .btn.on { background: var(--accent); color: var(--accent-ink); }
+.cpgrid { display: grid; grid-template-columns: repeat(11, 18px); gap: 3px; }
+.cpgrid.all { grid-template-columns: repeat(10, 18px); }
+.autoprev { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 6px 0; font-size: 12px; color: var(--muted); }
+.apcell { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
 .cpop[hidden] { display: none; }
 .cpcell { width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 3px; cursor: pointer; }
 .cpcell:hover { outline: 2px solid var(--focus); }

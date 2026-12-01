@@ -82,7 +82,7 @@
     {
       id: 'encoder', title: 'Encoder tab',
       html: `
-<p>Edits the selected encoder: abbreviation (4 characters, shown on the E16), name (the parameter name), color, and the sections <b>Dest 1</b>, <b>Dest 2</b> and <b>Push</b>. Click a section title to open it. With <b>Same as Abbr</b> ticked (the default), the name follows the abbreviation; untick it to give the name its own text.</p>
+<p>Edits the selected encoder: abbreviation (4 characters, shown on the E16), name (the parameter name, up to 8 characters), color, and the sections <b>Dest 1</b>, <b>Dest 2</b> and <b>Push</b>. Click a section title to open it. With <b>Same as Abbr</b> ticked (the default), the name follows the abbreviation; untick it to give the name its own text.</p>
 <ul>
   <li><b>Type</b> decides what is sent: CC Abs, CC Rel, CC14, NRPN, Note, PC, Pitch Bend and more. The fields below change with the type. Switching between CC types keeps the CC number.</li>
   <li><b>CC14</b> sends a pair of CCs: MSB and LSB. Standard pairs are MSB 0–31 with LSB = MSB + 32. Changing the MSB moves the LSB along as long as the two are paired (or the LSB is 0).</li>
@@ -125,9 +125,19 @@
 <h3>Set field</h3>
 <p>Sets one field to the same value on all encoders in scope, e.g. Display = Bipolar or Min = 20 on Dest 1.</p>
 <h3>Assign names</h3>
-<p>Names by pattern, 4 characters: <code>{n}</code> running number, <code>{cc}</code> CC of Dest 1, <code>{e}</code> encoder number, <code>{p}</code> Page number. With a Page range, "{n} per Page" restarts the number on every Page.</p>
+<p>Names by pattern (Abbr up to 4 characters, Name up to 8): <code>{n}</code> running number, <code>{cc}</code> CC of Dest 1, <code>{e}</code> encoder number, <code>{p}</code> Page number. With a Page range, "{n} per Page" restarts the number on every Page.</p>
 <h3>Color</h3>
-<p>One color, or a gradient from one color to another. With a Page range, "Gradient per Page" runs the whole gradient on every Page.</p>`,
+<p>One color, a gradient from one color to another, or an <b>auto palette</b>. With a Page range, "Gradient per Page" runs the whole gradient on every Page.</p>
+<p>The auto palette picks colors that work together and look different on the LED rings. White-ish colors are left out, they look washed out on an LED.</p>
+<ul>
+  <li><b>Distinct:</b> as many clearly different colors as needed, after Glasbey et al. (2007): every next color is the one farthest from all colors chosen so far. Good when every knob does something else.</li>
+  <li><b>Analogous, Complementary, Split complementary, Triadic, Tetradic:</b> Itten's color harmonies. From a base color, hues at fixed angles on the red-yellow-blue color wheel (neighbors, the opposite, three or four evenly spaced), each matched to the nearest E16 color.</li>
+  <li><b>Colorblind-safe:</b> the Okabe &amp; Ito (2008) colors, made to stay apart with color-vision deficiency. The E16 palette has no orange, so the match is approximate.</li>
+  <li><b>Color by:</b> encoders of one group share a color, either each encoder position (the same knob gets the same color on every Page), each row of 4, each column or each Page.</li>
+</ul>
+<p>A preview shows each group's color before you apply it. Colors are compared in OKLab, a color space in which distances match how different colors look.</p>
+<h3>Color picker</h3>
+<p>The swatch next to a color field opens the palette. <b>Distinct</b> shows each color once, sorted by hue: palette entries that look the same (e.g. the seven identical reds 57–63) are merged, the tooltip names them. <b>All 100</b> shows every entry in the order of the OXI App. The colors on screen are samples from the OXI App; the LEDs look a little different.</p>`,
     },
     {
       id: 'pages', title: 'Pages tab',
@@ -167,7 +177,7 @@
       id: 'scene', title: 'Scene tab',
       html: `
 <ul>
-  <li><b>Name</b> (up to 16 characters; the E16 shows the first 8) and <b>color</b> of the scene.</li>
+  <li><b>Name</b> (up to 15 characters; the E16 shows the first 8) and <b>color</b> of the scene.</li>
   <li><b>Icon:</b> draw the 16×16 scene icon with the mouse. Clear and Invert help. The icon goes to the E16 with the scene. <b>Import…</b> takes pasted text (the 32 numbers of the <code>icon</code> field in a scene file, 64 hex digits, or 16 rows of 16 pixels with <code>#</code> on and <code>.</code> off) or an image, which is scaled to 16×16: with transparency its opaque pixels light up, without it its bright pixels. A preview shows the result first.</li>
   <li><b>Other scene fields:</b> all other settings as raw values, e.g. what is sent when the scene is loaded.</li>
   <li><b>Script:</b> Lua scripts are kept and sent unchanged, but not edited.</li>

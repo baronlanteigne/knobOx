@@ -411,6 +411,154 @@
     return PALETTE[v];
   }
 
+  /*
+   * Color science for the palette. Colors are compared in OKLab (Björn Ottosson, 2020), a perceptual space where
+   * the distance between two colors matches how different they look; 0.02 is about the smallest visible step.
+   */
+  function hexToOklab(hex) {
+    const lin = c => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    const r = lin(parseInt(hex.slice(1, 3), 16)), g = lin(parseInt(hex.slice(3, 5), 16)), b = lin(parseInt(hex.slice(5, 7), 16));
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+      1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+      0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s];
+  }
+  const labDist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  const PALETTE_LAB = PALETTE.map(hexToOklab);
+  // OKLCh: lightness, chroma, hue in degrees
+  const PALETTE_LCH = PALETTE_LAB.map(([l, a, b]) => [l, Math.hypot(a, b), (Math.atan2(b, a) * 180 / Math.PI + 360) % 360]);
+  const WHITISH_CHROMA = 0.06;  // below this a color reads as white on an LED ring
+  const SAME_COLOR = 0.03;      // OKLab distance under which two palette colors count as the same
+  const MIN_SPREAD = 0.08;      // smallest distance between two colors of an auto palette, while possible
+
+  /*
+   * The palette with near-identical colors merged: [{ rep, members }], members sorted by index. Within a group the
+   * most saturated color represents it. Sorted around the hue wheel (from red), light to dark, white-ish colors last.
+   */
+  function paletteGroups(threshold) {
+    const th = threshold === undefined ? SAME_COLOR : threshold;
+    const order = PALETTE.map((_, i) => i).sort((x, y) => PALETTE_LCH[y][1] - PALETTE_LCH[x][1] || x - y);
+    const groups = [];
+    order.forEach(i => {
+      const g = groups.find(gr => labDist(PALETTE_LAB[gr.rep], PALETTE_LAB[i]) < th);
+      if (g) g.members.push(i); else groups.push({ rep: i, members: [i] });
+    });
+    groups.forEach(g => g.members.sort((x, y) => x - y));
+    const key = g => {
+      const [l, c, h] = PALETTE_LCH[g.rep];
+      return c < WHITISH_CHROMA ? 1000 - l : ((h - 20 + 360) % 360) * 2 - l;
+    };
+    return groups.sort((x, y) => key(x) - key(y));
+  }
+
+  /*
+   * Hue on the artist's red-yellow-blue wheel that Itten's harmonies are defined on (red opposite green, blue opposite
+   * orange, yellow opposite violet), mapped piecewise from the RGB hue as color tools with an RYB wheel do.
+   */
+  const RYB_MAP = [[0, 0], [30, 60], [60, 120], [120, 180], [180, 210], [240, 240], [300, 300], [360, 360]];
+  function wheelHue(hex) {
+    const r = parseInt(hex.slice(1, 3), 16) / 255, g = parseInt(hex.slice(3, 5), 16) / 255, b = parseInt(hex.slice(5, 7), 16) / 255;
+    const mx = Math.max(r, g, b), d = mx - Math.min(r, g, b);
+    if (!d) return 0;
+    let h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h = (h * 60 + 360) % 360;
+    for (let k = 1; k < RYB_MAP.length; k++) {
+      const [x0, y0] = RYB_MAP[k - 1], [x1, y1] = RYB_MAP[k];
+      if (h <= x1) return y0 + (y1 - y0) * (h - x0) / (x1 - x0);
+    }
+    return h;
+  }
+  const PALETTE_WHEEL = PALETTE.map(wheelHue);
+  const hueGap = (x, y) => { const d = Math.abs(x - y) % 360; return d > 180 ? 360 - d : d; };
+
+  // Colors the auto palettes choose from: one per group, no white-ish ones. The base keeps its exact index.
+  function paletteCandidates(base) {
+    return paletteGroups().filter(g => PALETTE_LCH[g.rep][1] >= WHITISH_CHROMA)
+      .map(g => g.members.includes(base) ? base : g.rep);
+  }
+  /* Palette color closest to a target: hue on the wheel first, then OKLab lightness and chroma. */
+  function nearestByHue(t, cands, avoid) {
+    let best = null, bd = Infinity;
+    cands.forEach(i => {
+      if (avoid && avoid.has(i)) return;
+      const d = hueGap(t.wheel, PALETTE_WHEEL[i]) / 180 + 0.3 * Math.abs(t.l - PALETTE_LCH[i][0]) + 0.3 * Math.abs(t.c - PALETTE_LCH[i][1]);
+      if (d < bd) { bd = d; best = i; }
+    });
+    return best;
+  }
+
+  // Okabe & Ito (2008), "Color Universal Design": colors that stay distinguishable with color-vision deficiencies.
+  // Black is left out (an LED ring that is off).
+  const OKABE_ITO = ['#e69f00', '#56b4e9', '#009e73', '#f0e442', '#0072b2', '#d55e00', '#cc79a7'];
+  // Itten's harmonies: hue offsets on the color wheel from the base color.
+  const HARMONIES = {
+    analogous: [0, 30, -30, 60, -60, 90],
+    complementary: [0, 180],
+    split: [0, 150, 210],
+    triadic: [0, 120, 240],
+    tetradic: [0, 90, 180, 270],
+  };
+  const AUTO_SCHEMES = {
+    distinct: 'Distinct (Glasbey)',
+    analogous: 'Analogous',
+    complementary: 'Complementary',
+    split: 'Split complementary',
+    triadic: 'Triadic',
+    tetradic: 'Tetradic',
+    okabeito: 'Colorblind-safe (Okabe–Ito)',
+  };
+
+  /*
+   * n palette indices for a color scheme, base = palette index the scheme starts from.
+   * distinct: greedy farthest-point choice as in Glasbey et al. (2007), "Colour displays for categorical images":
+   *   every next color is the one whose distance to the nearest color chosen so far is largest.
+   * analogous ... tetradic: Itten's harmonies, target hues around the base on the red-yellow-blue wheel, each matched
+   *   to the palette color nearest in hue (then in lightness and chroma to the base). When there are more groups than
+   *   hues, the hues repeat with the next nearest unused color, so repeats are still told apart.
+   * okabeito: the Okabe-Ito colors matched the same way, in their order.
+   */
+  function autoPalette(scheme, n, base) {
+    if (!(base in PALETTE) || PALETTE_LCH[base][1] < WHITISH_CHROMA) base = null;
+    const cands = paletteCandidates(base);
+    if (base === null) base = cands[0];
+    const out = [];
+    const used = new Set();
+    const take = i => { out.push(i); used.add(i); };
+    if (scheme === 'distinct') {
+      take(base);
+      while (out.length < n) {
+        if (used.size >= cands.length) used.clear();
+        let best = null, bd = -1;
+        cands.forEach(i => {
+          if (used.has(i)) return;
+          const d = Math.min(...[...used].map(j => labDist(PALETTE_LAB[i], PALETTE_LAB[j])), Infinity);
+          if (d > bd) { bd = d; best = i; }
+        });
+        take(best);
+      }
+      return out.slice(0, n);
+    }
+    let targets;
+    if (scheme === 'okabeito') {
+      targets = OKABE_ITO.map(hex => { const [l, a, b] = hexToOklab(hex); return { wheel: wheelHue(hex), l, c: Math.hypot(a, b) }; });
+    } else {
+      const [l, c] = PALETTE_LCH[base];
+      targets = (HARMONIES[scheme] || [0]).map(off => ({ wheel: (PALETTE_WHEEL[base] + off + 360) % 360, l, c }));
+    }
+    // Keep picks apart: a color too close to one already chosen is only used when nothing else is left.
+    const tooClose = i => out.some(j => labDist(PALETTE_LAB[i], PALETTE_LAB[j]) < MIN_SPREAD);
+    for (let k = 0; out.length < n; k++) {
+      if (used.size >= cands.length) used.clear();
+      const t = targets[k % targets.length];
+      const pick = k === 0 && scheme !== 'okabeito' ? base
+        : nearestByHue(t, cands.filter(i => !tooClose(i)), used) ?? nearestByHue(t, cands, used);
+      take(pick);
+    }
+    return out;
+  }
+
   function deepClone(o) { return JSON.parse(JSON.stringify(o)); }
 
   /* Icon: 32 bytes, 16 rows of 2 bytes, MSB is the leftmost pixel. */
@@ -700,7 +848,7 @@
     noteName, getAction, typeTable, typeLabel, isCC, ccKey, ccNumber, setActionType, setCC14Msb, CC14_MSB_MAX, CC14_LSB,
     pageChannel, setPageChannel, effectiveChannel,
     actionFields, actionSummary, collectCCUses, distinctOwners, rangesText,
-    orderIndices, distributeCC, colorCss, deepClone, iconGet, iconSet, iconFromText, iconFromRGBA, validateScene,
+    orderIndices, distributeCC, colorCss, paletteGroups, autoPalette, AUTO_SCHEMES, deepClone, iconGet, iconSet, iconFromText, iconFromRGBA, validateScene,
     NAV_DEFAULT, NAV_COLS, navStep, navTarget, navStepLabel, navTemplateText, navFromPage, applyNav, cleanNavTemplates,
     pagesToEntry, checkPageEntry, insertPages,
     PAGEMSG_DEFAULT, PAGEMSG_NAME, SCRIPT_MAX_BYTES, pageMsgGet, pageMsgLua, pageMsgSet, utf8Length,
