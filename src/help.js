@@ -84,7 +84,8 @@
       html: `
 <p>Edits the selected encoder: abbreviation (4 characters, shown on the E16), name (the parameter name), color, and the sections <b>Dest 1</b>, <b>Dest 2</b> and <b>Push</b>. Click a section title to open it. With <b>Same as Abbr</b> ticked (the default), the name follows the abbreviation; untick it to give the name its own text.</p>
 <ul>
-  <li><b>Type</b> decides what is sent: CC Abs, CC Rel, CC14, NRPN, Note, PC, Pitch Bend and more. The fields below change with the type.</li>
+  <li><b>Type</b> decides what is sent: CC Abs, CC Rel, CC14, NRPN, Note, PC, Pitch Bend and more. The fields below change with the type. Switching between CC types keeps the CC number.</li>
+  <li><b>CC14</b> sends a pair of CCs: MSB and LSB. Standard pairs are MSB 0–31 with LSB = MSB + 32. Changing the MSB moves the LSB along as long as the two are paired (or the LSB is 0).</li>
   <li><b>Channel</b> "Page" means the encoder uses the Page channel. Pick 1–16 to override it.</li>
   <li><b>CC #</b> shows on which channel the CC goes out and whether it is unique. If the same CC is used elsewhere on that channel, it says so and lists where.</li>
   <li><b>Min / Max</b> limit the values that are sent. <b>Default</b> is the value "Set to Default" jumps to.</li>
@@ -109,6 +110,7 @@
   <li><b>Targets:</b> Dest 1, Dest 2 and/or Push.</li>
   <li><b>Sequence</b> (with more than one target): <i>Page by page</i> (on each Page Dest 1, then Dest 2, then Push), <i>Target by target</i> (Dest 1 on all Pages first) or <i>Encoder by encoder</i> (E1 Dest 1, Dest 2, Push, then E2).</li>
   <li><b>Start / step:</b> the first CC and the distance between two CCs.</li>
+  <li><b>CC14</b> targets get standard pairs and are numbered first: MSB from the start CC up to 31, LSB = MSB + 32 (32–63). That makes at most 32 pairs per channel. The other targets count from the start CC on their own and skip every CC the pairs use.</li>
   <li><b>Counted per Page channel:</b> every Page channel starts at the start CC, Pages on the same channel continue each other. Pages on different channels each get the full range 0–127.</li>
   <li><b>Set channel:</b> "Page" (default) makes the encoders follow the Page channel.</li>
   <li><b>Remap used:</b> renumbers everything that is in use (Dest 1, Dest 2, Push) from the start CC, without gaps. Old numbers are dropped. Off and Navigation stay as they are. Whatever no longer fits into 0–127 is switched Off, so no duplicate is left behind.</li>
@@ -165,11 +167,13 @@
       id: 'scene', title: 'Scene tab',
       html: `
 <ul>
-  <li><b>Name</b> (up to 7 characters, as shown on the E16) and <b>color</b> of the scene.</li>
-  <li><b>Icon:</b> draw the 16×16 scene icon with the mouse. Clear and Invert help. The icon goes to the E16 with the scene.</li>
+  <li><b>Name</b> (up to 16 characters; the E16 shows the first 8) and <b>color</b> of the scene.</li>
+  <li><b>Icon:</b> draw the 16×16 scene icon with the mouse. Clear and Invert help. The icon goes to the E16 with the scene. <b>Import…</b> takes pasted text (the 32 numbers of the <code>icon</code> field in a scene file, 64 hex digits, or 16 rows of 16 pixels with <code>#</code> on and <code>.</code> off) or an image, which is scaled to 16×16: with transparency its opaque pixels light up, without it its bright pixels. A preview shows the result first.</li>
   <li><b>Other scene fields:</b> all other settings as raw values, e.g. what is sent when the scene is loaded.</li>
   <li><b>Script:</b> Lua scripts are kept and sent unchanged, but not edited.</li>
-</ul>`,
+  <li><b>Page change message:</b> makes the E16 send the page number (1–12) every time the page changes, e.g. to TouchDesigner or a DAW. <i>Send CC</i> sends a CC with the page as value (pick a channel no Page uses), <i>Send SysEx</i> sends <code>F0 7D &lt;id&gt; &lt;page&gt; F7</code> (7D is the MIDI ID for non-commercial use, the ID tells scenes apart). <i>On scene load</i> also sends the current page when the scene is opened.</li>
+</ul>
+<p>The page change message is a short Lua block that knobOx adds to the end of the scene script, between the comments <code>--knobOx:pages</code> and <code>--/knobOx:pages</code>. A script of your own stays, and its <code>onPageChange</code> and <code>onInit</code> still run. A scene without a script gets the script name <code>knobOxPages</code>. Unticking both options removes the block again. It needs an E16 firmware with Lua scripting. If you edit the script in the OXI App later, keep the block at the end.</p>`,
     },
     {
       id: 'files', title: 'Files and folders',

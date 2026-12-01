@@ -5,6 +5,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Scene tab, "Page change message": the E16 sends the page number every time the page changes, as a CC (value = page 1–12, on a channel of your choice) and/or as SysEx `F0 7D <id> <page> F7`, optionally also when the scene loads. knobOx writes a short Lua block (`page.onPageChange`, `midi.sendCC` / `midi.sendSysex`) to the end of the scene script; an existing script stays and its own `onPageChange` / `onInit` still run. Warns when the channel is a Page channel or the CC is already used there.
+- Scene tab, icon "Import…": paste the 32 numbers of an `icon` field, 64 hex digits or 16 rows of pixels (`#` / `.`), or choose an image (scaled to 16×16; transparency or brightness decides which pixels light up). Shows a preview before importing.
+
+### Changed
+
+- Clicking into a text or number field selects its whole value, so typing replaces it. A second click places the cursor as before.
+- CC14 and NRPN: the MSB field is listed above the LSB field, as on the E16.
+- Scene names can be up to 16 characters (the size of the field in the scene header), as in the OXI App; before, knobOx cut them at 7. The E16 shows the first 8, the Scene tab says which.
+- Distribute CCs gives CC14 targets standard pairs: MSB from the start CC up to 31, LSB = MSB + 32. Pairs are numbered first and both CCs must be free; the other targets skip them. The preview lists the LSBs per Page and warns when CC14 targets get no pair. Before, the LSB was not checked, so with more than 32 targets an MSB could land on an earlier LSB.
+- Encoder editor: changing a CC14 MSB moves the LSB along (MSB + 32) while the two are paired or the LSB is 0. Switching between CC types (also with Set field) keeps the CC number.
+
+### Fixed
+
+- CC14: MSB and LSB were swapped. The E16 stores the LSB CC in `nr1` and the MSB CC in `nr2`; the editor fields, the grid, the CC overview, Distribute CCs, push "Dest 1 CC + offset" and the `{cc}` name placeholder now follow that. Scene files are not changed: CC14 encoders set up with an older version now show their CCs the way the E16 uses them, so check them and swap where needed.
+- After editing a field, clicking another field, an encoder or a button did nothing (the panel was rebuilt under the mouse) and the click had to be repeated. Tab and Enter also lost the focus.
+
 ### Documentation
 
 - Library: the hint below the lists has short sections for how it works, Linux, iPad and iPhone (MIDIWeb Browser app) and Android. Help and README name the browsers for phones and tablets.

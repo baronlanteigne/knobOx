@@ -125,6 +125,40 @@
   }
 
   /*
+   * Key of the field holding the action's CC number. CC14 stores the MSB CC in nr2 and the LSB CC in nr1
+   * (verified on the device: nr1 33 / nr2 1 shows as MSB 1, LSB 33); everything else uses nr1.
+   */
+  function ccKey(role, a) {
+    return role !== 'push' && a && a.type === 4 ? 'nr2' : 'nr1';
+  }
+  function ccNumber(role, a) {
+    return a ? a[ccKey(role, a)] : undefined;
+  }
+
+  // CC14 pairs as in the MIDI standard: MSB 0-31, LSB = MSB + 32 (32-63).
+  const CC14_MSB_MAX = 31;
+  const CC14_LSB = 32;
+
+  /* Change an action's type. The CC number moves along between CC14 (MSB, nr2) and the other CC types (nr1). */
+  function setActionType(role, a, type) {
+    const cc = isCC(role, a) ? ccNumber(role, a) : null;
+    const key = ccKey(role, a);
+    a.type = type;
+    if (cc === null || !isCC(role, a) || ccKey(role, a) === key) return;
+    if (ccKey(role, a) === 'nr2') {
+      a.nr2 = cc;
+      if (cc + CC14_LSB <= 127) a.nr1 = cc + CC14_LSB;
+    } else a.nr1 = cc;
+  }
+
+  /* CC14: set the MSB. The LSB follows (MSB + 32) while it is still paired with the old MSB, or still 0. */
+  function setCC14Msb(a, msb) {
+    const paired = a.nr1 === a.nr2 + CC14_LSB || a.nr1 === 0;
+    a.nr2 = msb;
+    if (paired && msb + CC14_LSB <= 127) a.nr1 = msb + CC14_LSB;
+  }
+
+  /*
    * Channel handling.
    * page.channel is stored as the MIDI channel 1..16 (verified: file 1 = app "1", file 12 = app "12").
    * action.channel: 0 = "Page" (verified), 1..16 = explicit MIDI channel.
@@ -161,13 +195,17 @@
     if (role !== 'push') {
       let n1 = 'nr1', n2 = 'nr2', range = [0, 127];
       if ([1, 2, 3].includes(t)) n1 = 'CC #';
-      if (t === 4) { n1 = 'MSB (CC)'; n2 = 'LSB (CC)'; }
+      // CC14 and NRPN keep the LSB in nr1 and the MSB in nr2; the MSB is listed first, as on the E16.
+      if (t === 4) { n1 = 'LSB (CC)'; n2 = 'MSB (CC)'; }
       if (t === 9) { n1 = 'LSB'; n2 = 'MSB'; range = [0, 16383]; }
       if (t === 6) range = [-8192, 8191];
-      f.push({ key: 'nr1', label: n1, kind: 'num', min: 0, max: 127 });
+      const nr1 = { key: 'nr1', label: n1, kind: 'num', min: 0, max: 127 };
       // nr2 is unused for Off, CC Rel/Abs, PC, PB and AT (the OXI App leaves stale values there).
-      if (TURN_NR2_UNUSED.includes(t)) hidden.add('nr2');
-      else f.push({ key: 'nr2', label: n2, kind: 'num', min: 0, max: 127, raw: ![4, 9].includes(t) });
+      if (TURN_NR2_UNUSED.includes(t)) { hidden.add('nr2'); f.push(nr1); }
+      else {
+        const nr2 = { key: 'nr2', label: n2, kind: 'num', min: 0, max: 127, raw: ![4, 9].includes(t) };
+        if ([4, 9].includes(t)) f.push(nr2, nr1); else f.push(nr1, nr2);
+      }
       f.push({ key: 'lower', label: t === 8 ? 'Min Note' : 'Min', kind: 'num', min: range[0], max: range[1], note: t === 8 });
       f.push({ key: 'upper', label: t === 8 ? 'Max Note' : 'Max', kind: 'num', min: range[0], max: range[1], note: t === 8 });
       f.push({ key: 'defaultValue', label: 'Default', kind: 'num', min: range[0], max: range[1] });
@@ -224,7 +262,7 @@
       return lbl + ch;
     }
     if ([1, 2, 3].includes(a.type)) return (a.type === 3 ? 'CC ' : lbl + ' ') + a.nr1 + ch;
-    if (a.type === 4) return 'CC14 ' + a.nr1 + '/' + a.nr2 + ch;
+    if (a.type === 4) return 'CC14 ' + a.nr2 + '/' + a.nr1 + ch;
     if (a.type === 9) return 'NRPN ' + a.nr2 + '/' + a.nr1 + ch;
     return lbl + ch;
   }
@@ -249,8 +287,9 @@
           const a = getAction(enc, role);
           if (!isCC(role, a)) return;
           const ch = effectiveChannel(page, a, settings);
-          add(ch, a.nr1, { p, e, role, part: role !== 'push' && a.type === 4 ? 'MSB' : '' });
-          if (role !== 'push' && a.type === 4 && opts.lsb) add(ch, a.nr2, { p, e, role, part: 'LSB' });
+          const cc14 = role !== 'push' && a.type === 4;
+          add(ch, ccNumber(role, a), { p, e, role, part: cc14 ? 'MSB' : '' });
+          if (cc14 && opts.lsb) add(ch, a.nr1, { p, e, role, part: 'LSB' });
         });
       });
     });
@@ -292,13 +331,19 @@
    * A Push switched from Off to CC with P.Val and R.Val both 0 gets P.Val 127, so a press sends a value.
    * keepOther: leave actions alone that are neither Off nor a CC type (e.g. Page navigation,
    * Script, Note, PC); they don't consume a CC number.
-   * Returns { assigned, last, overflow, kept, offSkipped, cleared, pages, firstOverflow }: cleared counts actions
-   * switched Off by remap, pages maps a page index to the
-   * [lowest, highest] CC given there, chans maps a page index to its Page channel, firstOverflow is the first target ({p, e, role}) left without a CC.
+   * CC14 targets are numbered first, as standard pairs: MSB from the start CC up to 31, LSB = MSB + 32, both
+   * free. The other targets count from the start CC on their own and skip every CC given in this run.
+   * Returns { assigned, last, overflow, overflow14, kept, offSkipped, cleared, pages, lsb, chans, firstOverflow }:
+   * last is the highest CC given, overflow14 counts the CC14 targets left without a pair, cleared counts actions
+   * switched Off by remap, pages maps a page index to the [lowest, highest] CC given there (CC14: the MSB),
+   * lsb the same for the CC14 LSBs, chans maps a page index to its Page channel, firstOverflow is the first
+   * target ({p, e, role}) left without a CC.
    */
   function distributeCC(scene, settings, targets, o) {
     const step = Math.max(1, o.step | 0);
+    const start = o.start | 0;
     const roleOf = t => t.role || o.role;
+    const actionOf = t => getAction(scene.pages[t.p].encoders[t.e], roleOf(t));
     const targetKey = new Set(targets.map(t => t.p + '/' + t.e + '/' + roleOf(t)));
     let used = null;
     if (o.skipUsed) {
@@ -307,26 +352,34 @@
         if (list.some(u => !targetKey.has(u.p + '/' + u.e + '/' + u.role))) used.add(k);
       });
     }
-    const next = new Map();  // Page channel -> next CC
-    let assigned = 0, last = null, overflow = 0, kept = 0, offSkipped = 0, cleared = 0, firstOverflow = null;
-    const pages = {}, chans = {};
-    for (const t of targets) {
+    const taken = new Set();  // ch:cc given in this run
+    const free = (ch, cc) => !taken.has(ch + ':' + cc) && !(used && used.has(ch + ':' + cc));
+    const next = new Map(), next14 = new Map();  // Page channel -> next CC / next CC14 MSB
+    let assigned = 0, last = null, overflow = 0, overflow14 = 0, kept = 0, offSkipped = 0, cleared = 0, firstOverflow = null;
+    const pages = {}, lsb = {}, chans = {};
+    const widen = (map, p, cc) => { const r = map[p] || (map[p] = [cc, cc]); r[0] = Math.min(r[0], cc); r[1] = Math.max(r[1], cc); };
+    const isPair = t => roleOf(t) !== 'push' && !!actionOf(t) && actionOf(t).type === 4;
+    for (const t of [...targets.filter(isPair), ...targets.filter(t => !isPair(t))]) {
       const role = roleOf(t);
       const page = scene.pages[t.p];
       const pch = pageChannel(page, settings);
       chans[t.p] = pch;
-      let cc = next.has(pch) ? next.get(pch) : o.start | 0;
-      const a = getAction(page.encoders[t.e], role);
+      const a = actionOf(t);
       if (!a) continue;
       if (o.remap && a.type === 0) { offSkipped++; continue; }
       if (o.keepOther && a.type !== 0 && !isCC(role, a)) { kept++; continue; }
       // A target without a free CC stays exactly as it was (no type or channel change).
       const newChannel = o.channel !== 'keep' && o.channel !== undefined ? Number(o.channel) : a.channel;
       const ch = effectiveChannel(page, Object.assign({}, a, { channel: newChannel }), settings);
-      if (used) while (cc <= 127 && used.has(ch + ':' + cc)) cc++;
-      if (cc > 127) {
-        next.set(pch, cc);
+      const pair = role !== 'push' && a.type === 4;
+      const counter = pair ? next14 : next;
+      const max = pair ? CC14_MSB_MAX : 127;
+      let cc = counter.has(pch) ? counter.get(pch) : start;
+      while (cc <= max && !(free(ch, cc) && (!pair || free(ch, cc + CC14_LSB)))) cc++;
+      if (cc > max) {
+        counter.set(pch, cc);
         overflow++;
+        if (pair) overflow14++;
         if (!firstOverflow) firstOverflow = { p: t.p, e: t.e, role };
         if (o.remap && isCC(role, a)) { a.type = 0; cleared++; }
         continue;
@@ -336,16 +389,19 @@
         if (role === 'push' && !a.lower && !a.upper) a.lower = 127;
       }
       a.channel = newChannel;
-      a.nr1 = cc;
-      const r = pages[t.p] || (pages[t.p] = [cc, cc]);
-      r[0] = Math.min(r[0], cc); r[1] = Math.max(r[1], cc);
-      if (role !== 'push' && a.type === 4 && cc < 96) a.nr2 = cc + 32;
-      if (used) used.add(ch + ':' + cc);
+      if (pair) {
+        a.nr2 = cc;
+        a.nr1 = cc + CC14_LSB;
+        taken.add(ch + ':' + a.nr1);
+        widen(lsb, t.p, a.nr1);
+      } else a.nr1 = cc;
+      taken.add(ch + ':' + cc);
+      widen(pages, t.p, cc);
       assigned++;
-      last = cc;
-      next.set(pch, cc + step);
+      last = Math.max(last === null ? 0 : last, pair ? cc + CC14_LSB : cc);
+      counter.set(pch, cc + step);
     }
-    return { assigned, last, overflow, kept, offSkipped, cleared, pages, chans, firstOverflow };
+    return { assigned, last, overflow, overflow14, kept, offSkipped, cleared, pages, lsb, chans, firstOverflow };
   }
 
   /* E16 color index 0..99 -> CSS color from the app palette. */
@@ -365,6 +421,60 @@
   function iconSet(icon, x, y, on) {
     const i = y * 2 + (x >> 3), m = 1 << (7 - (x & 7));
     icon[i] = on ? (icon[i] | m) : (icon[i] & ~m);
+  }
+
+  /*
+   * Icon from pasted text. Accepts
+   * - 16 rows of 16 pixels: ".", "0", "-", "_" or a space are off, any other character is on;
+   * - 32 numbers 0-255, as in the scene file ("icon": [28, 0, ...]); hex when one of them has a-f or 0x;
+   * - 64 hex digits in a row.
+   * Returns { icon } (32 bytes) or { error }.
+   */
+  const ICON_OFF = '.0-_ ';
+  function iconFromText(text) {
+    text = String(text || '').replace(/\r/g, '');
+    // 32 numbers
+    const tokens = text.replace(/"?icon"?\s*:/i, '').replace(/[[\]{}"']/g, ' ').split(/[\s,;]+/).filter(Boolean);
+    if (tokens.length === 32) {
+      const hex = tokens.some(t => /^0x|[a-f]/i.test(t));
+      const re = hex ? /^(0x)?[0-9a-f]{1,2}$/i : /^\d{1,3}$/;
+      const icon = tokens.every(t => re.test(t)) ? tokens.map(t => parseInt(t.replace(/^0x/i, ''), hex ? 16 : 10)) : null;
+      if (icon && icon.every(b => b <= 255)) return { icon };
+    }
+    // 64 hex digits
+    const flat = text.replace(/\s+/g, '');
+    if (/^(0x)?[0-9a-f]{64}$/i.test(flat)) return { icon: flat.replace(/^0x/i, '').match(/../g).map(h => parseInt(h, 16)) };
+    // 16 x 16 pixels: as up to 16 lines (spaces count as off, missing rows at the end are off), or run together
+    const lines = text.split('\n').map(l => l.replace(/\s+$/, ''));
+    while (lines.length > 16 && lines[lines.length - 1] === '') lines.pop();
+    while (lines.length > 16 && lines[0] === '') lines.shift();
+    const widths = lines.map(l => [...l].length);
+    let rows = null;
+    if (lines.length <= 16 && Math.max(...widths) === 16) {
+      rows = [...Array(16).keys()].map(y => [...(lines[y] || '').padEnd(16, '.')]);
+    } else if ([...flat].length === 256) rows = [...Array(16).keys()].map(y => [...flat].slice(y * 16, y * 16 + 16));
+    if (rows) {
+      const icon = new Array(32).fill(0);
+      rows.forEach((r, y) => r.forEach((ch, x) => { if (!ICON_OFF.includes(ch)) iconSet(icon, x, y, true); }));
+      return { icon };
+    }
+    return { error: 'Not an icon. Paste 32 numbers (0–255), 64 hex digits, or 16 rows of 16 pixels ("#" on, "." off).' };
+  }
+
+  /*
+   * Icon from 16x16 RGBA pixels (e.g. a scaled-down image). An image with transparency lights its opaque pixels,
+   * one without lights its bright pixels.
+   */
+  function iconFromRGBA(data) {
+    let transparent = false;
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 128) { transparent = true; break; }
+    const icon = new Array(32).fill(0);
+    for (let p = 0; p < 256; p++) {
+      const [r, g, b, a] = [data[p * 4], data[p * 4 + 1], data[p * 4 + 2], data[p * 4 + 3]];
+      const on = transparent ? a >= 128 : 0.299 * r + 0.587 * g + 0.114 * b >= 128;
+      if (on) iconSet(icon, p % 16, p >> 4, true);
+    }
+    return icon;
   }
 
   /*
@@ -486,6 +596,92 @@
     return { pages: entry.pages.length, navMoved, scripts };
   }
 
+  /*
+   * Page change message: a Lua block appended to the scene script. On every page change (page.onPageChange) and,
+   * optionally, when the scene loads (page.onInit with controller.getPage()), it sends a CC with the page number
+   * (1-12) as value and/or SysEx F0 7D <id> <page> F7. Callbacks the script defines itself are called first.
+   * The block sits between marker comments; the first one carries the settings, so they can be read back.
+   */
+  const PAGEMSG_START = '--knobOx:pages ';
+  const PAGEMSG_END = '--/knobOx:pages';
+  const PAGEMSG_NAME = 'knobOxPages';
+  const PAGEMSG_DEFAULT = { cc: false, n: 100, ch: 16, sx: false, id: 1, out: 0, init: true };
+  const PAGEMSG_RE = /(^|\n)--knobOx:pages ([^\n]*)\n[\s\S]*?\n--\/knobOx:pages[^\n]*(?=\n|$)/;
+  const SCRIPT_MAX_BYTES = 8191;
+
+  function clampInt(v, lo, hi, def) {
+    v = Number(v);
+    return Number.isInteger(v) ? Math.max(lo, Math.min(hi, v)) : def;
+  }
+  function pageMsgClean(c) {
+    const d = PAGEMSG_DEFAULT;
+    c = c || {};
+    return {
+      cc: !!c.cc, n: clampInt(c.n, 0, 127, d.n), ch: clampInt(c.ch, 1, 16, d.ch),
+      sx: !!c.sx, id: clampInt(c.id, 0, 127, d.id), out: clampInt(c.out, 0, 15, d.out), init: c.init === undefined ? d.init : !!c.init,
+    };
+  }
+  /* Settings of the block in the scene script, or null if there is none. */
+  function pageMsgGet(scene) {
+    const code = scene && scene.code;
+    if (!code) return null;
+    for (const text of [code.code, code.fullScript]) {
+      const m = PAGEMSG_RE.exec(text || '');
+      if (!m) continue;
+      try { return pageMsgClean(JSON.parse(m[2])); } catch (e) { return pageMsgClean(null); }
+    }
+    return null;
+  }
+  function pageMsgLua(c) {
+    c = pageMsgClean(c);
+    const send = [];
+    if (c.cc) send.push('midi.sendCC(' + c.out + ',' + (c.ch - 1) + ',' + c.n + ',p)');
+    if (c.sx) send.push('midi.sendSysex(' + c.out + ',{0xF0,0x7D,' + c.id + ',p,0xF7})');
+    return [
+      PAGEMSG_START + JSON.stringify(c),
+      'do',
+      c.init ? 'local P,I=page.onPageChange,page.onInit' : 'local P=page.onPageChange',
+      'local function s(p) ' + send.join(' ') + ' end',
+      'page.onPageChange=function(a,b) if P then P(a,b) end s(b) end',
+      c.init ? 'page.onInit=function() if I then I() end s(controller.getPage()) end' : null,
+      'end',
+      PAGEMSG_END,
+    ].filter(Boolean).join('\n');
+  }
+  function stripPageMsg(text) {
+    const t = (text || '').replace(PAGEMSG_RE, '');
+    return t.trim() ? t.replace(/\n+$/, '\n') : '';
+  }
+  function appendBlock(text, block) {
+    return text ? text.replace(/\n*$/, '\n') + block + '\n' : block + '\n';
+  }
+  /*
+   * Write (or, with neither CC nor SysEx on, remove) the block in code.code, the script the E16 runs, and in
+   * code.fullScript, the source the OXI App shows. A scene without a script gets the script name knobOxPages.
+   * Returns the byte size of code.code.
+   */
+  function pageMsgSet(scene, cfg) {
+    const c = pageMsgClean(cfg);
+    const code = scene.code || (scene.code = { code: '', fullScript: '', scriptName: '' });
+    const own = stripPageMsg(code.code);
+    const src = stripPageMsg(code.fullScript);
+    if (c.cc || c.sx) {
+      const block = pageMsgLua(c);
+      code.code = appendBlock(own, block);
+      // The source gets the block too, unless it is missing while the script has code of its own.
+      if (src || !own) code.fullScript = appendBlock(src, block);
+      if (!code.scriptName) code.scriptName = PAGEMSG_NAME;
+    } else {
+      code.code = own;
+      code.fullScript = src;
+      if (!own.trim() && code.scriptName === PAGEMSG_NAME) code.scriptName = '';
+    }
+    return utf8Length(code.code);
+  }
+  function utf8Length(s) {
+    return typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(s || '').length : Buffer.byteLength(s || '', 'utf8');
+  }
+
   function validateScene(s) {
     if (!s || typeof s !== 'object') return 'Not a JSON object.';
     if (!Array.isArray(s.pages)) return 'Field "pages" is missing.';
@@ -501,12 +697,13 @@
   const api = {
     TURN_TYPES, PUSH_TYPES, PUSH_MODES, ROLES, ROLE_LABEL,
     ACTION_OUTPUTS, PAGE_OUTPUTS, ACCEL_MODES, DISPLAYS, PALETTE, WHITE,
-    noteName, getAction, typeTable, typeLabel, isCC,
+    noteName, getAction, typeTable, typeLabel, isCC, ccKey, ccNumber, setActionType, setCC14Msb, CC14_MSB_MAX, CC14_LSB,
     pageChannel, setPageChannel, effectiveChannel,
     actionFields, actionSummary, collectCCUses, distinctOwners, rangesText,
-    orderIndices, distributeCC, colorCss, deepClone, iconGet, iconSet, validateScene,
+    orderIndices, distributeCC, colorCss, deepClone, iconGet, iconSet, iconFromText, iconFromRGBA, validateScene,
     NAV_DEFAULT, NAV_COLS, navStep, navTarget, navStepLabel, navTemplateText, navFromPage, applyNav, cleanNavTemplates,
     pagesToEntry, checkPageEntry, insertPages,
+    PAGEMSG_DEFAULT, PAGEMSG_NAME, SCRIPT_MAX_BYTES, pageMsgGet, pageMsgLua, pageMsgSet, utf8Length,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.E16 = api;

@@ -30,9 +30,14 @@
     midi: null,           // { access, input, output }
     nav: { list: [], sel: 0, inFolder: false },  // user navigation templates; sel indexes [built-in, ...list]
     plib: { entries: [], sel: 0, at: 1, inFolder: false },  // page library: [{ file, entry }]
+    pageMsgDraft: null,   // last page change message settings, used as start values while a scene has none
+    luaOpen: false,       // Lua view of the page change block unfolded
     nameSame: (() => { try { return localStorage.getItem('e16ed.nameSame') !== '0'; } catch (e) { return true; } })(),  // Name follows Abbr
   };
   const UNDO_MAX = 200;
+  // Scene name: 16 bytes in the scene header (docs/PROTOCOL.md); the E16 display shows the first 8 (seen on the device).
+  const SCENE_TITLE_MAX = 16;
+  const SCENE_TITLE_SHOWN = 8;
   const LS_SESSION = 'e16ed.session';
   const LS_OPEN = 'e16ed.openSection';
   const LS_SETTINGS = 'e16ed.settings';
@@ -154,6 +159,24 @@
   document.addEventListener('mousedown', e => {
     if (!e.target.closest('.colorpick')) document.querySelectorAll('.cpop').forEach(x => { x.hidden = true; });
   });
+  /*
+   * Clicking into a text or number field selects its whole value, so typing replaces it.
+   * A click into the field that already has focus places the caret as usual, a drag selects a part.
+   * The selection is made after mouseup: Chromium and WebKit move the caret to the click position on mouseup.
+   */
+  const SELECT_ALL_TYPES = ['text', 'number', 'search'];
+  const selectsAll = t => t instanceof HTMLInputElement && SELECT_ALL_TYPES.includes(t.type) && !t.readOnly && !t.disabled;
+  let selectPending = null;
+  document.addEventListener('mousedown', e => {
+    selectPending = e.button === 0 && selectsAll(e.target) && document.activeElement !== e.target
+      ? { t: e.target, x: e.clientX, y: e.clientY } : null;
+  }, true);
+  document.addEventListener('mouseup', e => {
+    const p = selectPending;
+    selectPending = null;
+    if (!p || Math.abs(e.clientX - p.x) + Math.abs(e.clientY - p.y) > 4) return;
+    setTimeout(() => { if (document.activeElement === p.t) p.t.select(); }, 0);
+  }, true);
   function row(label, control, hint) {
     // A control that holds its own labels (checkbox groups) must not sit inside another <label>.
     const tag = control && control.querySelector && control.querySelector('label') ? 'div' : 'label';
@@ -279,7 +302,8 @@
       slotSel.replaceChildren(...[...Array(16).keys()].map(i => el('option', { value: i + 1, selected: i + 1 === cur }, slotLabel(i))));
     }
     fillSlots();
-    const nameIn = el('input', { type: 'text', value: S.scene.title, maxlength: 7, class: 'w-name', title: 'Scene name shown on the E16 (up to 7 characters)' });
+    const nameIn = el('input', { type: 'text', value: S.scene.title, maxlength: SCENE_TITLE_MAX, class: 'w-title',
+      title: 'Scene name (up to ' + SCENE_TITLE_MAX + ' characters, the E16 shows the first ' + SCENE_TITLE_SHOWN + ')' });
     /* Read the slot names from the E16 once per connection, so the slot list shows what gets replaced. */
     async function loadSlotNames() {
       if (S.lib.slots || !S.midi || !S.midi.output || S.lib.busy) return;
@@ -322,7 +346,7 @@
       if (S.lib.busy) { status.textContent = 'The E16 is busy, please wait.'; return; }
       const slot = Number(slotSel.value);
       const cur = S.lib.slots && S.lib.slots[slot - 1];
-      const title = nameIn.value.trim().slice(0, 7);
+      const title = nameIn.value.trim().slice(0, SCENE_TITLE_MAX);
       if (!title) { status.textContent = 'Enter a scene name.'; return; }
       if (!(await askConfirm('Overwrite slot ' + slot + (cur ? ' ("' + cur.title + '")' : '') + ' on the E16 with "' + title + '"?', 'Send'))) return;
       if (title !== S.scene.title) commit(() => { S.scene.title = title; }, 'Scene renamed to "' + title + '"');
@@ -946,7 +970,59 @@
   }
 
   // ---------- render ----------
+  /*
+   * render() rebuilds whole panels. A field is committed when the user leaves it by clicking or tabbing elsewhere;
+   * rendering right then would replace the control under the mouse, and the click or the Tab would get lost.
+   * So that render waits until the click (mouseup) or the key press is done.
+   */
+  let renderHeld = false, renderPending = false, inMouseDown = false;
+  document.addEventListener('mousedown', () => { inMouseDown = true; setTimeout(() => { inMouseDown = false; }, 0); }, true);
+  document.addEventListener('change', e => {
+    if (renderHeld || document.activeElement === e.target) return;  // committed with Enter or a pick: render now
+    renderHeld = true;
+    let timer;
+    const release = () => {
+      document.removeEventListener('mouseup', release, true);
+      document.removeEventListener('dragstart', release, true);
+      clearTimeout(timer);
+      renderHeld = false;
+      setTimeout(() => { if (renderPending) render(); }, 0);  // after the click, unless its handler rendered
+    };
+    if (inMouseDown) {
+      document.addEventListener('mouseup', release, true);
+      document.addEventListener('dragstart', release, true);
+      timer = setTimeout(release, 3000);
+    } else timer = setTimeout(release, 0);
+  }, true);
+
+  /* The field that has the focus is replaced on render: hand the focus and selection to its new copy. */
+  const FIELDS = 'input, select, textarea';
+  function focusSnapshot() {
+    const t = document.activeElement;
+    if (!t || !t.matches(FIELDS)) return null;
+    const box = t.parentElement && t.parentElement.closest('[id]');
+    if (!box) return null;
+    return { t, box: box.id, idx: [...box.querySelectorAll(FIELDS)].indexOf(t), sig: t.tagName + t.type,
+      sel: selectsAll(t) && t.type !== 'number' ? [t.selectionStart, t.selectionEnd] : null };
+  }
+  function focusRestore(s) {
+    if (!s || s.t.isConnected) return;
+    const box = document.getElementById(s.box);
+    const n = box && box.querySelectorAll(FIELDS)[s.idx];
+    if (!n || n.tagName + n.type !== s.sig) return;
+    n.focus({ preventScroll: true });
+    if (s.sel) n.setSelectionRange(s.sel[0], s.sel[1]);
+    else if (selectsAll(n)) n.select();
+  }
+
   function render() {
+    if (renderHeld) { renderPending = true; return; }
+    renderPending = false;
+    const focus = focusSnapshot();
+    renderAll();
+    focusRestore(focus);
+  }
+  function renderAll() {
     renderTop();
     const lib = S.view === 'library' || !S.scene;
     $('#library').hidden = !lib;
@@ -1238,12 +1314,16 @@
     const fields = M.actionFields(role, a, S.scene.pages);
     return fields.map(f => {
       let ctl;
-      const set = v => commit(() => { a[f.key] = v; });
+      const set = v => commit(() => {
+        if (f.key === 'type') M.setActionType(role, a, v);
+        else if (f.key === 'nr2' && M.ccKey(role, a) === 'nr2') M.setCC14Msb(a, v);
+        else a[f.key] = v;
+      });
       if (f.kind === 'select') ctl = selectEl(f.options, a[f.key], set);
       else if (f.kind === 'num') {
         ctl = numEl(a[f.key], set, { min: f.min, max: f.max, class: 'w-num' });
         if (f.note) ctl = el('span', { class: 'inl' }, ctl, el('span', { class: 'muted' }, M.noteName(a[f.key])));
-        if (f.key === 'nr1' && /CC/.test(f.label)) ctl = el('span', { class: 'inl' }, ctl, ccStatus(role, a, page));
+        if (f.key === M.ccKey(role, a) && M.isCC(role, a)) ctl = el('span', { class: 'inl' }, ctl, ccStatus(role, a, page));
       } else ctl = textEl(a[f.key], set);
       return row(f.label + (f.raw ? ' *' : ''), ctl, f.hint || (f.raw ? 'Raw value, meaning not fully known' : null));
     });
@@ -1252,7 +1332,7 @@
   function ccStatus(role, a, page) {
     if (!M.isCC(role, a)) return null;
     const ch = M.effectiveChannel(page, a, S.settings);
-    const list = M.collectCCUses(S.scene, S.settings).get(ch + ':' + a.nr1) || [];
+    const list = M.collectCCUses(S.scene, S.settings).get(ch + ':' + M.ccNumber(role, a)) || [];
     const n = M.distinctOwners(list);
     return el('span', { class: 'badge' + (n > 1 ? ' warn' : ''), title: list.map(u => usageText(u)).join('\n') },
       'Ch' + ch + (n > 1 ? ' · used ' + n + '×' : ' · unique'));
@@ -1383,11 +1463,13 @@
       + (pages.length > 1 ? ' on each of ' + pages.length + ' Pages' : ' on Page ' + (pages[0] + 1))
       + (res.kept ? '. ' + res.kept + ' kept (navigation or other function)' : '')
       + (res.offSkipped ? '. ' + res.offSkipped + ' Off left out' : '') + '.';
+    const span = r => r[0] === r[1] ? String(r[0]) : r[0] + '–' + r[1];
     const cells = pages.map(p => {
-      const r = res.pages[p];
+      const r = res.pages[p], l = res.lsb[p];
       return el('div', { class: 'ccpcell' + (r ? '' : ' none') },
         el('span', { class: 'ccpp' }, 'P' + (p + 1) + ' · Ch' + M.pageChannel(S.scene.pages[p])),
-        el('span', null, r ? (r[0] === r[1] ? 'CC ' + r[0] : 'CC ' + r[0] + '–' + r[1]) : 'no CC'));
+        el('span', { class: 'ccpv' }, r ? 'CC ' + span(r) : 'no CC'),
+        l ? el('span', { class: 'ccpp', title: 'LSBs of the CC14 pairs' }, 'LSB ' + span(l)) : null);
     });
     const nChans = new Set(pages.map(p => M.pageChannel(S.scene.pages[p]))).size;
     const nodes = [el('b', null, 'Preview'), el('p', null, head),
@@ -1402,6 +1484,11 @@
       nodes.push(el('p', { class: 'warn' }, 'CCs run out at P' + (f.p + 1) + ' E' + (f.e + 1) + ' ' + M.ROLE_LABEL[f.role] + ': '
         + res.overflow + (res.overflow === 1 ? ' target gets' : ' targets get') + ' no CC'
         + (res.cleared ? ', ' + res.cleared + ' of them are switched Off' : '') + '.'));
+    }
+    if (res.overflow14) {
+      nodes.push(el('p', { class: 'warn' }, res.overflow14 + ' CC14 ' + (res.overflow14 === 1 ? 'target gets' : 'targets get')
+        + ' no pair. CC14 uses the standard pairs: MSB up to ' + M.CC14_MSB_MAX + ', LSB = MSB + ' + M.CC14_LSB
+        + ((o.start | 0) > M.CC14_MSB_MAX ? ', and the start CC is above ' + M.CC14_MSB_MAX : '') + '.'));
     }
     return el('div', { class: 'ccpreview' }, ...nodes);
   }
@@ -1447,7 +1534,7 @@
     toast(res.assigned + ' CCs assigned' + (res.last !== null ? ' (up to CC ' + res.last + ')' : '') +
       (res.kept ? ', ' + res.kept + ' kept (navigation or other function)' : '') +
       (res.offSkipped ? ', ' + res.offSkipped + ' Off left out' : '') +
-      (res.overflow ? ', ' + res.overflow + ' without a free CC (> 127)' : '') +
+      (res.overflow ? ', ' + res.overflow + ' without a free CC (' + (res.overflow14 ? 'CC14 pairs: MSB up to ' + M.CC14_MSB_MAX : '> 127') + ')' : '') +
       (res.cleared ? ', ' + res.cleared + ' switched Off' : ''), res.overflow > 0);
   }
 
@@ -1524,7 +1611,7 @@
         let num;
         if (o.source === 'offset') {
           if (!M.isCC('d1', d1)) { skipped++; continue; }
-          num = d1.nr1 + o.offset;
+          num = M.ccNumber('d1', d1) + o.offset;
         } else {
           if (o.skipUsed) {
             const ch = usage.chanOf(t);
@@ -1582,7 +1669,10 @@
       for (const t of targets()) {
         const enc = S.scene.pages[t.p].encoders[t.e];
         const obj = o.role === 'enc' ? enc : M.getAction(enc, o.role);
-        if (obj && o.key in obj) { obj[o.key] = o.value; n++; }
+        if (!obj || !(o.key in obj)) continue;
+        if (o.key === 'type' && o.role !== 'enc') M.setActionType(o.role, obj, o.value);
+        else obj[o.key] = o.value;
+        n++;
       }
     });
     const def = fieldDefs(o.role)[o.key];
@@ -1610,7 +1700,7 @@
         if (o.perPage && S.bulk.scope === 'pages' && t.p !== page) n = o.start;
         page = t.p;
         const enc = S.scene.pages[t.p].encoders[t.e];
-        let s = o.pattern.replace(/\{n\}/g, n).replace(/\{cc\}/g, enc.turn_actions[0].nr1)
+        let s = o.pattern.replace(/\{n\}/g, n).replace(/\{cc\}/g, M.ccNumber('d1', enc.turn_actions[0]))
           .replace(/\{e\}/g, t.e + 1).replace(/\{p\}/g, t.p + 1);
         if (s.length > 4) { cut++; s = s.slice(0, 4); }
         if (o.target !== 'abbr') enc.name = s;
@@ -2027,7 +2117,9 @@
     const pane = $('#tab-scene');
     const known = ['title', 'icon', 'color', 'pages', 'code'];
     const general = el('fieldset', null, el('legend', null, 'Scene'),
-      row('Name', textEl(s.title, v => commit(() => { s.title = v.slice(0, 7); }), { maxlength: 7, class: 'w-name' })),
+      row('Name', textEl(s.title, v => commit(() => { s.title = v.slice(0, SCENE_TITLE_MAX); }), { maxlength: SCENE_TITLE_MAX, class: 'w-title' })),
+      (s.title || '').length > SCENE_TITLE_SHOWN
+        ? fieldHint('The E16 shows the first ' + SCENE_TITLE_SHOWN + ' characters: "' + s.title.slice(0, SCENE_TITLE_SHOWN) + '"') : null,
       row('Color', colorEl(s.color, v => commit(() => { s.color = v; }))),
     );
     const raw = el('fieldset', null, el('legend', null, 'Other scene fields (raw values)'),
@@ -2039,12 +2131,55 @@
       row('scriptName', el('code', null, s.code.scriptName || '–')),
       row('code', el('span', null, (s.code.code || '').length + ' characters')),
       row('fullScript', el('span', null, (s.code.fullScript || '').length + ' characters')),
-      el('p', { class: 'muted' }, 'Scripts are kept unchanged.')) : null;
-    pane.replaceChildren(el('div', { class: 'scenecols' }, el('div', null, general, icon, code), el('div', null, raw)));
+      el('p', { class: 'muted' }, 'Scripts are kept unchanged, apart from the page change block below.')) : null;
+    pane.replaceChildren(el('div', { class: 'scenecols' }, el('div', null, general, icon, code, pageMsgSection(s)), el('div', null, raw)));
+  }
+
+  /*
+   * Page change message: a Lua block in the scene script sends a CC (value = page) and/or SysEx F0 7D <id> <page> F7
+   * whenever the page changes on the E16 (model: pageMsgSet). With both off the block is removed.
+   */
+  const LUA_OUTPUTS = { 0: { label: 'ALL', sure: true } };
+  [1, 2, 3, 4, 5, 6].forEach(k => { LUA_OUTPUTS[k] = { label: M.PAGE_OUTPUTS[k].label }; });  // port numbers in Lua not documented
+  function pageMsgSection(s) {
+    const cur = M.pageMsgGet(s);
+    const c = cur || Object.assign({}, M.PAGEMSG_DEFAULT, S.pageMsgDraft || {}, { cc: false, sx: false });
+    const locked = !!(S.source && S.source.scriptMissing);
+    const apply = patch => {
+      const cfg = Object.assign({}, c, patch);
+      S.pageMsgDraft = cfg;
+      const test = { code: Object.assign({}, s.code || {}) };
+      const bytes = M.pageMsgSet(test, cfg);
+      if (bytes > M.SCRIPT_MAX_BYTES) { toast('The script would be ' + bytes + ' bytes, the E16 takes ' + M.SCRIPT_MAX_BYTES + '.', true); render(); return; }
+      commit(() => { M.pageMsgSet(s, cfg); }, cfg.cc || cfg.sx ? null : cur ? 'Page change block removed from the script' : null);
+    };
+    const chOpts = {};
+    for (let i = 1; i <= 16; i++) chOpts[i] = { label: String(i), sure: true };
+    const pageChans = new Set(s.pages.map(p => M.pageChannel(p)));
+    const ccUse = c.cc ? M.collectCCUses(s, S.settings).get(c.ch + ':' + c.n) : null;
+    const dis = locked ? { disabled: true } : {};
+    const fs = el('fieldset', null, el('legend', null, 'Page change message'),
+      el('p', { class: 'muted' }, 'Adds a Lua block to the scene script: every page change on the E16 sends the page number (1–12). '
+        + 'A script of your own stays and its onPageChange / onInit still run.'),
+      locked ? fieldHint('The script of this scene could not be read from the E16, so nothing can be added to it. Open the file the scene came from.', true) : null,
+      row('Send CC', checkEl('value = page 1–12', c.cc, v => apply({ cc: v }))),
+      c.cc ? row('CC #', numEl(c.n, v => apply({ n: v }), Object.assign({ min: 0, max: 127, class: 'w-num' }, dis))) : null,
+      c.cc ? row('Channel', selectEl(chOpts, c.ch, v => apply({ ch: v }), dis)) : null,
+      c.cc && pageChans.has(c.ch) ? fieldHint('Channel ' + c.ch + ' is also a Page channel. A channel no Page uses keeps the message apart.', true) : null,
+      ccUse && ccUse.length ? fieldHint('CC ' + c.n + ' on channel ' + c.ch + ' is also used by ' + ccUse.slice(0, 3).map(usageText).join(', ') + (ccUse.length > 3 ? ' …' : '') + '.', true) : null,
+      row('Send SysEx', checkEl('F0 7D <id> <page> F7', c.sx, v => apply({ sx: v }))),
+      c.sx ? row('ID', numEl(c.id, v => apply({ id: v }), Object.assign({ min: 0, max: 127, class: 'w-num', title: 'Tells scenes apart, 0–127' }, dis))) : null,
+      c.cc || c.sx ? row('Output', selectEl(LUA_OUTPUTS, c.out, v => apply({ out: v }), dis), 'ALL is documented; the numbers of the single ports in Lua are not') : null,
+      c.cc || c.sx ? row('On scene load', checkEl('also send the current page', c.init, v => apply({ init: v }))) : null,
+      cur ? el('details', { class: 'luaview', open: S.luaOpen, ontoggle: e => { S.luaOpen = e.target.open; } }, el('summary', null, 'Lua · ' + M.utf8Length(s.code.code) + ' / ' + M.SCRIPT_MAX_BYTES + ' bytes · script "' + s.code.scriptName + '"'),
+        el('pre', null, M.pageMsgLua(cur))) : null);
+    if (locked) fs.querySelectorAll('input, select').forEach(x => { x.disabled = true; });
+    return fs;
   }
 
   function iconEditor(s) {
-    if (!Array.isArray(s.icon) || s.icon.length < 32) return el('p', { class: 'muted' }, 'No icon present.');
+    const importBtn = el('button', { class: 'btn small', title: 'Paste numbers, hex or pixel rows, or choose an image', onclick: e => { e.preventDefault(); iconImportDialog(s); } }, 'Import…');
+    if (!Array.isArray(s.icon) || s.icon.length < 32) return el('div', null, el('p', { class: 'muted' }, 'No icon present.'), importBtn);
     let painting = null;
     const grid = el('div', { class: 'icongrid', onmouseleave: () => { if (painting !== null) { painting = null; finish(); } } });
     const work = s.icon.slice();
@@ -2058,7 +2193,78 @@
     }
     return el('div', null, grid, el('div', { class: 'inl' },
       el('button', { class: 'btn small', onclick: e => { e.preventDefault(); commit(() => { s.icon = s.icon.map(() => 0); }); } }, 'Clear'),
-      el('button', { class: 'btn small', onclick: e => { e.preventDefault(); commit(() => { s.icon = s.icon.map(b => (~b) & 255); }); } }, 'Invert')));
+      el('button', { class: 'btn small', onclick: e => { e.preventDefault(); commit(() => { s.icon = s.icon.map(b => (~b) & 255); }); } }, 'Invert'),
+      importBtn));
+  }
+
+  /* Import an icon: pasted text (32 numbers, 64 hex digits, 16 rows of pixels) or an image scaled to 16x16. */
+  function iconImportDialog(s) {
+    const area = el('textarea', { class: 'iconpaste', rows: 8, spellcheck: 'false', placeholder: '[28, 0, 62, 56, …]\nor 16 rows like ..###...##.....' });
+    const prev = el('div', { class: 'iconprev', 'aria-hidden': 'true' });
+    const msg = el('span', { class: 'muted' });
+    const ok = el('button', { class: 'btn primary', type: 'submit' }, 'Import');
+    const file = el('input', { type: 'file', accept: 'image/*', hidden: true });
+    const dlg = el('dialog', { class: 'askdlg' });
+    let icon = null;
+    const show = (bytes, text, warn) => {
+      icon = bytes;
+      prev.replaceChildren(...[...Array(256).keys()].map(p => el('span', { class: bytes && M.iconGet(bytes, p % 16, p >> 4) ? 'on' : null })));
+      msg.textContent = text || '';
+      msg.classList.toggle('warn', !!warn);
+      ok.disabled = !bytes;
+    };
+    area.addEventListener('input', () => {
+      if (!area.value.trim()) return show(null, '');
+      const r = M.iconFromText(area.value);
+      show(r.icon || null, r.error || 'Preview', !!r.error);
+    });
+    file.addEventListener('change', async () => {
+      const f = file.files[0];
+      if (!f) return;
+      try { show(await iconFromImage(f), f.name + ', scaled to 16×16. Use Invert afterwards if it comes out reversed.'); }
+      catch (e) { show(null, f.name + ' could not be read as an image.', true); }
+      file.value = '';
+    });
+    const done = apply => {
+      if (apply && icon) commit(() => { s.icon = icon.slice(); }, 'Icon imported');
+      dlg.close();
+    };
+    dlg.append(el('form', { method: 'dialog', onsubmit: e => { e.preventDefault(); done(true); } },
+      el('p', null, 'Paste 32 numbers as in the scene file, 64 hex digits or 16 rows of 16 pixels ("#" on, "." off), or choose an image.'),
+      area,
+      el('div', { class: 'iconimport' }, prev, msg),
+      el('div', { class: 'dlgactions askbtns' },
+        el('button', { class: 'btn', type: 'button', onclick: () => file.click() }, 'Choose image…'),
+        el('span', { class: 'grow' }),
+        el('button', { class: 'btn', type: 'button', onclick: () => done(false) }, 'Cancel'),
+        ok),
+      file));
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    show(null, '');
+    dlg.showModal();
+    area.focus();
+  }
+  /* Image file -> 16x16 icon (stretched to a square; transparency or brightness decides, see iconFromRGBA). */
+  async function iconFromImage(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = reject;
+        i.src = url;
+      });
+      const c = document.createElement('canvas');
+      c.width = c.height = 16;
+      const g = c.getContext('2d');
+      g.imageSmoothingEnabled = true;
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(img, 0, 0, 16, 16);
+      return M.iconFromRGBA(g.getImageData(0, 0, 16, 16).data);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
 
   // ---------- dialogs ----------
